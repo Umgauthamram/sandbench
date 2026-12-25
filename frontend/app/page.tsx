@@ -26,8 +26,8 @@ const FEATURES = [
   },
   {
     icon: ListTodo,
-    title: "Live leaderboard & playground",
-    body: "Deduplicated scores are posted to a live leaderboard. Visualize repair trajectories, step-by-step rollout animations, and cumulative rewards in the RL playground.",
+    title: "Private run history",
+    body: "Every submission is scoped to your account with structured logs, verdicts, and downloadable run artifacts.",
   },
 ];
 
@@ -106,10 +106,10 @@ export default function LandingPage() {
         <section className="border-t border-border bg-zinc-900/30">
           <div className="w-full px-8 sm:px-16 lg:px-24 xl:px-32 py-12 grid grid-cols-2 sm:grid-cols-4 gap-8 text-center">
             {[
-              { label: "Sandbox isolation", value: "Docker + seccomp" },
+              { label: "Sandbox isolation", value: "Isolated containers" },
               { label: "Scoring method", value: "Hidden test suite" },
               { label: "Repair loop", value: "LLM + RL reward" },
-              { label: "Leaderboard", value: "Real-time" },
+              { label: "Access control", value: "Account-scoped" },
             ].map((s) => (
               <div key={s.label}>
                 <p className="text-2xl font-bold text-zinc-50">{s.value}</p>

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import redis
 import docker
 
-from config import UPSTASH_REDIS_URL, LLM_PROVIDER
+from config import UPSTASH_REDIS_URL, LLM_PROVIDER, ENABLE_LEADERBOARD_PUBLISHING
 from sandbox import runner, static_gate, monitor, review
 from sandbox.archive import extract_archive
 from sandbox.rules import Severity, Flag
@@ -876,8 +876,13 @@ def handle(job: dict) -> None:
         except Exception as manifest_err:
             logger.warning("Failed to store RunManifest for %s: %s", run_id, manifest_err)
 
-        # Write leaderboard entry for scored clean runs
-        if result.get("verdict") in ("clean", "suspicious") and isinstance(result.get("score"), (int, float)):
+        # Write leaderboard entry for scored clean runs only when publishing is enabled.
+        # Stored leaderboard data is always preserved.
+        if (
+            ENABLE_LEADERBOARD_PUBLISHING
+            and result.get("verdict") in ("clean", "suspicious")
+            and isinstance(result.get("score"), (int, float))
+        ):
             try:
                 entry = {
                     "rank": 0,  # will be recalculated on read

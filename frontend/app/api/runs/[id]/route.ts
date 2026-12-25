@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getRun } from "../../../lib/store";
 import { getCurrentUser } from "../../../lib/auth";
+import { isRunOwner } from "../../../lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +21,8 @@ export async function GET(
     return NextResponse.json({ error: "Run not found" }, { status: 404 });
   }
 
-  // Scoping check: users can only view their own runs
-  if (run.userId && run.userId !== user.id) {
+  // Strict ownership check: ownerless legacy/mock records are also denied.
+  if (!isRunOwner(run, user.id)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

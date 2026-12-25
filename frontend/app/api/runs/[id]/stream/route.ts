@@ -1,5 +1,6 @@
 import { getRun } from "../../../../lib/store";
 import { getCurrentUser } from "../../../../lib/auth";
+import { isRunOwner } from "../../../../lib/security";
 import type { SSEMessage, SSEError } from "../../../../lib/types";
 
 export const dynamic = "force-dynamic";
@@ -26,8 +27,8 @@ export async function GET(
     });
   }
 
-  // Scoping check: users can only stream their own runs
-  if (run.userId && run.userId !== user.id) {
+  // Strict ownership check: ownerless legacy/mock records are also denied.
+  if (!isRunOwner(run, user.id)) {
     return new Response(JSON.stringify({ error: "Forbidden" }), {
       status: 403,
       headers: { "Content-Type": "application/json" },

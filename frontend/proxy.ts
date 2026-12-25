@@ -12,6 +12,8 @@ export function proxy(request: NextRequest) {
     "/leaderboard",
     "/tasks",
     "/playground",
+    "/rl-eval",
+    "/safety",
     "/settings",
   ];
 

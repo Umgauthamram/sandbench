@@ -59,6 +59,21 @@ export interface RunRepair {
   reward: number | null;
 }
 
+export interface ScoreBreakdown {
+  passed: number;
+  total: number;
+  score: number;
+  raw_output?: string;
+}
+
+export type RunOutcome =
+  | "passed"
+  | "failed_tests"
+  | "execution_error"
+  | "timeout"
+  | "quarantined"
+  | "system_error";
+
 export interface Run {
   id: string;
   submissionId: string;
@@ -70,6 +85,10 @@ export interface Run {
   verdict?: Verdict;
   /** Score as a fraction in [0.0, 1.0]. 1.0 = all tests passed. Display as percentage (×100). */
   score?: number;
+  /** Optional structured test count breakdown (mirrors engine RunManifest.score_breakdown). */
+  scoreBreakdown?: ScoreBreakdown;
+  /** Optional normalized outcome label for clearer UI reporting. */
+  outcome?: RunOutcome;
   startedAt?: string;
   finishedAt?: string;
   flags: SecurityFlag[];

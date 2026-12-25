@@ -57,4 +57,6 @@ export const redis = {
   zrevrange: (key: string, start: number, stop: number) =>
     command<string[]>(["ZREVRANGE", key, start, stop]),
   hget: (key: string, field: string) => command<string | null>(["HGET", key, field]),
+  incr: (key: string) => command<number>(["INCR", key]),
+  expire: (key: string, seconds: number) => command<number>(["EXPIRE", key, seconds]),
 };

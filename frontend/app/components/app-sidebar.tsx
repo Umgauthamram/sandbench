@@ -4,12 +4,10 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Logo } from "./logo";
 import { 
-  LayoutDashboard, 
+  Code2,
   ListChecks, 
-  Trophy, 
   Boxes,
   FlaskConical,
-  ShieldCheck,
   Settings,
   LogOut
 } from "lucide-react";
@@ -17,16 +15,11 @@ import { useRouter } from "next/navigation";
 import type { SafeUser } from "../lib/types";
 
 const NAV = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/tasks", label: "Benchmark tasks", icon: Boxes },
-      { href: "/rl-eval", label: "RL Environment", icon: FlaskConical },
-  { href: "/safety", label: "Safety suite", icon: ShieldCheck },
-  // { href: "/submit", label: "New submission", icon: Plus },
-  { href: "/runs", label: "Logs", icon: ListChecks },
-  { href: "/leaderboard", label: "Leaderboard", icon: Trophy },
-  // { href: "/playground", label: "RL playground", icon: Bot },
-
-  { href: "/settings", label: "Settings", icon: Settings },
+  { href: "/submit", label: "Code Check", icon: Code2 },
+  { href: "/tasks", label: "Tasks", icon: Boxes },
+  { href: "/runs", label: "My Runs", icon: ListChecks },
+  { href: "/rl-eval", label: "Model Evaluation", icon: FlaskConical },
+  { href: "/settings", label: "Account", icon: Settings },
 ];
 
 export function AppSidebar({ user }: { user?: SafeUser | null }) {

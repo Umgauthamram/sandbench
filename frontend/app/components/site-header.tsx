@@ -9,12 +9,6 @@ export function SiteHeader() {
         <Logo />
         <nav className="flex items-center gap-5 text-[15px]">
           <Link
-            href="/leaderboard"
-            className="hidden rounded-md px-3.5 py-2 text-zinc-300 font-medium transition-colors hover:text-zinc-50 sm:block"
-          >
-            Leaderboard
-          </Link>
-          <Link
             href="/login"
             className="rounded-md px-3.5 py-2 text-zinc-300 font-medium transition-colors hover:text-zinc-50"
           >

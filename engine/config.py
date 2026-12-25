@@ -50,3 +50,8 @@ MAX_FILES = int(os.environ.get("MAX_FILES", 200))
 MAX_FILE_SIZE = int(os.environ.get("MAX_FILE_SIZE", 1 * 1024 * 1024))
 MAX_DEPTH = int(os.environ.get("MAX_DEPTH", 12))
 RATIO_LIMIT = float(os.environ.get("RATIO_LIMIT", 100.0))
+
+# Feature Flags
+ENABLE_LEADERBOARD_PUBLISHING = os.environ.get(
+    "ENABLE_LEADERBOARD_PUBLISHING", "0"
+).strip().lower() in ("1", "true", "yes", "on")

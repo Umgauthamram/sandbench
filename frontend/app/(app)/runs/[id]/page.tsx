@@ -8,6 +8,7 @@ import { RunStream } from "../../../components/run-poller";
 import { MarkdownRenderer } from "../../../components/markdown-renderer";
 import { ArrowLeft, Box, CheckCircle2, Download, Fingerprint, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { getCurrentUser } from "../../../lib/auth";
+import { isRunOwner } from "../../../lib/security";
 
 export const dynamic = "force-dynamic";
 
@@ -102,8 +103,8 @@ export default async function RunDetailPage({
   const run = await getRun(id);
   if (!run) notFound();
 
-  // Secure horizontal access check
-  if (run.userId && run.userId !== user.id) {
+  // Strict ownership check: ownerless legacy/mock records are denied.
+  if (!isRunOwner(run, user.id)) {
     notFound();
   }
 
@@ -124,6 +125,14 @@ export default async function RunDetailPage({
         </div>
         <p className="mt-1.5 text-sm text-zinc-500">
           {run.taskTitle} · {run.type} · {run.language}
+          {run.scoreBreakdown && run.scoreBreakdown.total > 0 && (
+            <>
+              {" · "}
+              <span className="text-zinc-200 font-semibold tabular-nums">
+                {run.scoreBreakdown.passed}/{run.scoreBreakdown.total} tests
+              </span>
+            </>
+          )}
           {typeof run.score === "number" && (
             <>
               {" · "}
