@@ -42,15 +42,18 @@ r = redis.from_url(UPSTASH_REDIS_URL, decode_responses=True)
 
 
 def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language: str) -> None:
-    """Phase 2 branch: evaluate a user-supplied model as the repair agent.
+    """Evaluate a configured model as the repair agent against one versioned task.
 
     The model is called host-side (guarded by ssrf_guard); the sandbox only
-    scores code. Maps run_model_eval()'s result into the SAME run_data / result
-    shape the repair path writes.
+    scores code.
 
-    KEY SAFETY: api_key is read from the job, passed only to run_model_eval, and
-    is NEVER written to run:{id}, sandbench:run:{id}, traces, the leaderboard,
-    or any log. trace_log is intentionally NOT called for model_eval runs.
+    KEY SAFETY:
+      - Prefer short-lived secret references (`modelApiKeyRef`) stored at
+        `sandbench:secret:<ref>` and deleted immediately upon consume.
+      - Never write api_key to run:{id}, sandbench:run:{id}, traces, artifacts,
+        sandbox environments, or logs.
+      - Never auto-retry a model call that was already started (guards against
+        double billing the user on worker restarts).
     """
     from rl_env.model_eval import run_model_eval
     from sandbox import providers
@@ -58,9 +61,79 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
     task_id = job.get("taskId") or ""
     broken_code = job.get("payload") or job.get("code") or ""
     endpoint = job.get("modelEndpoint") or ""
-    api_key = job.get("modelApiKey") or ""
     provider = job.get("provider") or "openai"
     model_name = job.get("modelName") or "user-model"
+    finished_at = datetime.now(timezone.utc).isoformat() + "Z"
+
+    # Guard against double-billing if a job is redelivered after starting.
+    called_key = f"sandbench:model_eval:called:{run_id}"
+    if r.get(called_key):
+        reason = "Model call was already attempted for this run; refusing automatic retry to avoid double billing."
+        logger.warning("Model-eval %s skipped duplicate call", run_id)
+        result = {
+            "run_id": run_id,
+            "status": "error",
+            "verdict": None,
+            "score": None,
+            "outcome": "system_error",
+            "flags": [],
+            "stdout": "",
+            "stderr": reason,
+            "duration_ms": 0,
+            "exit_code": -1,
+            "finished_at": finished_at,
+        }
+        if run_data:
+            run_data["status"] = "error"
+            run_data["verdict"] = None
+            run_data["score"] = None
+            run_data["outcome"] = "system_error"
+            run_data["finishedAt"] = finished_at
+            run_data["logs"].append(f"[model-eval] {reason}")
+            r.set(run_key, json.dumps(run_data))
+        r.set(f"sandbench:run:{run_id}", json.dumps(result))
+        return
+
+    # Resolve API key from short-lived reference (preferred) or worker env fallback.
+    api_key = ""
+    secret_ref = job.get("modelApiKeyRef")
+    if secret_ref:
+        secret_key = f"sandbench:secret:{secret_ref}"
+        api_key = r.get(secret_key) or ""
+        try:
+            r.delete(secret_key)
+        except Exception:
+            pass
+    elif job.get("modelApiKey"):
+        api_key = job.get("modelApiKey") or ""
+    else:
+        api_key = os.environ.get("MODEL_EVAL_API_KEY", "") or ""
+
+    if not api_key:
+        reason = "Model evaluation credential missing or expired"
+        result = {
+            "run_id": run_id,
+            "status": "error",
+            "verdict": None,
+            "score": None,
+            "outcome": "system_error",
+            "flags": [],
+            "stdout": "",
+            "stderr": reason,
+            "duration_ms": 0,
+            "exit_code": -1,
+            "finished_at": finished_at,
+        }
+        if run_data:
+            run_data["status"] = "error"
+            run_data["verdict"] = None
+            run_data["score"] = None
+            run_data["outcome"] = "system_error"
+            run_data["finishedAt"] = finished_at
+            run_data["logs"].append(f"[model-eval] {reason}")
+            r.set(run_key, json.dumps(run_data))
+        r.set(f"sandbench:run:{run_id}", json.dumps(result))
+        return
 
     if not endpoint.strip():
         resolved_url = providers.get_base_url(provider)
@@ -68,8 +141,12 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
             endpoint = resolved_url
 
     if run_data:
+        run_data["modelName"] = model_name
         run_data["logs"].append(f"[model-eval] calling {provider}/{model_name} model...")
         r.set(run_key, json.dumps(run_data))
+
+    # Record attempt BEFORE outbound model call so retries never double-bill.
+    r.set(called_key, "1")
 
     eval_res = run_model_eval(task_id, broken_code, endpoint, api_key, model_name=model_name)
     # api_key is no longer needed and is not retained.
@@ -79,6 +156,7 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
 
     if eval_res.get("status") == "done":
         score_after = eval_res.get("score_after")
+        score_before = eval_res.get("score_before")
         score = score_after if isinstance(score_after, (int, float)) else 0.0
         method = eval_res.get("method", "none")
         patch_applied = bool(eval_res.get("patch_applied"))
@@ -89,9 +167,10 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
             "attempted": True,
             "applied": patch_applied,
             "method": method,
-            "score_before": eval_res.get("score_before"),
+            "score_before": score_before,
             "score_after": score_after,
             "reward": reward,
+            "model_name": model_name,
         }
         suggestions = []
         if review_text:
@@ -104,8 +183,10 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
         result = {
             "run_id": run_id,
             "status": "done",
-            "verdict": "clean",
+            "verdict": "clean" if patch_applied else "broken",
             "score": score,
+            "outcome": "passed" if score == 1.0 else "failed_tests",
+            "model_name": model_name,
             "flags": [],
             "suggestions": suggestions,
             "repair": repair,
@@ -117,62 +198,65 @@ def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language:
         }
         if run_data:
             run_data["status"] = "done"
-            run_data["verdict"] = "clean"
+            run_data["verdict"] = result["verdict"]
             run_data["score"] = score
+            run_data["outcome"] = result["outcome"]
+            run_data["modelName"] = model_name
             run_data["finishedAt"] = finished_at
             run_data["suggestions"] = suggestions
             run_data["repair"] = repair
-            run_data["logs"].append(f"[model-eval] patch applied ({method})")
+            run_data["logs"].append(
+                f"[model-eval] model={model_name} patch_applied={patch_applied} ({method})"
+            )
+            if isinstance(score_before, (int, float)) and isinstance(score_after, (int, float)):
+                run_data["logs"].append(
+                    f"[model-eval] starter={score_before:.2f} -> patched={score_after:.2f}"
+                )
             if isinstance(reward, (int, float)):
                 run_data["logs"].append(f"[model-eval] reward = {reward:+.4f}")
             else:
                 run_data["logs"].append("[model-eval] reward = n/a")
             r.set(run_key, json.dumps(run_data))
         r.set(f"sandbench:run:{run_id}", json.dumps(result))
-        logger.info("Model-eval job %s completed (clean, reward=%s)", run_id, reward)
+        logger.info("Model-eval job %s completed (applied=%s, reward=%s)", run_id, patch_applied, reward)
         return
 
-    # Failure path (SSRF rejection / model call error / unknown task): quarantine,
-    # run NOTHING in the sandbox. The reason is guaranteed key-free by model_eval.
+    # Failure path (SSRF rejection / model call error / unknown task): return
+    # a system error with NO score. The reason is guaranteed key-free by model_eval.
     reason = eval_res.get("reason") or "model evaluation failed"
     result = {
         "run_id": run_id,
-        "status": "quarantined",
-        "verdict": "malicious",
-        "score": 0.0,
-        "flags": [
+        "status": "error",
+        "verdict": None,
+        "score": None,
+        "outcome": "system_error",
+        "model_name": model_name,
+        "flags": [],
+        "suggestions": [
             {
-                "rule_id": "MODEL_ENDPOINT_REJECTED",
-                "source": "worker",
-                "location": "model-endpoint",
-                "severity": "high",
-                "detail": f"[model-eval] endpoint rejected: {reason}",
+                "id": "sug_model_eval_error",
+                "category": "system",
+                "message": f"**Model Evaluation Error**: {reason}",
             }
         ],
         "stdout": "",
-        "stderr": f"[model-eval] endpoint rejected: {reason}",
+        "stderr": f"[model-eval] error: {reason}",
         "duration_ms": 0,
-        "exit_code": 0,
+        "exit_code": -1,
         "finished_at": finished_at,
     }
     if run_data:
-        run_data["status"] = "quarantined"
-        run_data["verdict"] = "malicious"
-        run_data["score"] = 0.0
+        run_data["status"] = "error"
+        run_data["verdict"] = None
+        run_data["score"] = None
+        run_data["outcome"] = "system_error"
+        run_data["modelName"] = model_name
         run_data["finishedAt"] = finished_at
-        run_data["flags"] = [
-            {
-                "id": "MODEL_ENDPOINT_REJECTED",
-                "source": "worker",
-                "rule": "MODEL_ENDPOINT_REJECTED",
-                "severity": "high",
-                "detail": f"[model-eval] endpoint rejected: {reason}",
-            }
-        ]
-        run_data["logs"].append(f"[model-eval] endpoint rejected: {reason}")
+        run_data["suggestions"] = result["suggestions"]
+        run_data["logs"].append(f"[model-eval] error: {reason}")
         r.set(run_key, json.dumps(run_data))
     r.set(f"sandbench:run:{run_id}", json.dumps(result))
-    logger.warning("Model-eval job %s quarantined: %s", run_id, reason)
+    logger.warning("Model-eval job %s failed: %s", run_id, reason)
     return
 
 

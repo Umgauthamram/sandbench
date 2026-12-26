@@ -42,7 +42,25 @@ export function RunList({ runs }: { runs: Run[] }) {
                   {run.id}
                 </Link>
               </td>
-              <td className="px-4 py-3.5 text-zinc-300">{run.taskTitle}</td>
+              <td className="px-4 py-3.5 text-zinc-300">
+                <div>{run.taskTitle}</div>
+                {run.modelName && (
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    model: {run.modelName}
+                    {run.repair?.attempted && (
+                      <>
+                        {" · "}
+                        {Math.round(run.repair.score_before * 100)}% →{" "}
+                        {run.repair.score_after !== null
+                          ? `${Math.round(run.repair.score_after * 100)}%`
+                          : "—"}
+                        {" "}
+                        ({run.repair.applied ? "patched" : "patch failed"})
+                      </>
+                    )}
+                  </div>
+                )}
+              </td>
               <td className="hidden px-4 py-3.5 text-zinc-500 sm:table-cell">
                 {run.type}
               </td>

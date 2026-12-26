@@ -111,6 +111,8 @@ export async function createRun(input: SubmitInput): Promise<Run> {
     language,
     taskId: input.taskId,
     taskTitle: task?.title ?? input.taskId,
+    taskVersion: task?.version ?? "0.1.0",
+    modelName: input.type === "model_eval" ? input.modelName : undefined,
     status: "queued",
     flags: [],
     suggestions: [],
@@ -126,20 +128,30 @@ export async function createRun(input: SubmitInput): Promise<Run> {
     return run;
   }
 
-  const jobPayload = JSON.stringify({
+  // Never put raw user API keys on the job queue. Store them in a short-lived
+  // Redis key (5 min TTL) and enqueue only the reference token.
+  const commands: (string | number)[][] = [];
+  const { modelApiKey, ...safeInput } = input;
+  const jobRecord: Record<string, unknown> = {
     runId: id,
     language,
     userId,
     userName,
-    ...input,
-  });
+    taskVersion: task?.version ?? "0.1.0",
+    ...safeInput,
+  };
+  if (input.type === "model_eval" && modelApiKey) {
+    const secretRef = `sec_${crypto.randomUUID().replace(/-/g, "")}`;
+    commands.push(["SET", `sandbench:secret:${secretRef}`, modelApiKey, "EX", 300]);
+    jobRecord.modelApiKeyRef = secretRef;
+  }
 
-  // Atomically create the run record, index it, and enqueue the job.
-  await redis.multiExec([
-    ["SET", RUN_KEY(id), JSON.stringify(run)],
-    ["LPUSH", RUNS_INDEX, id],
-    ["LPUSH", JOB_QUEUE, jobPayload],
-  ]);
+  commands.push(["SET", RUN_KEY(id), JSON.stringify(run)]);
+  commands.push(["LPUSH", RUNS_INDEX, id]);
+  commands.push(["LPUSH", JOB_QUEUE, JSON.stringify(jobRecord)]);
+
+  // Atomically store any short-lived secret ref, create the run, index it, and enqueue.
+  await redis.multiExec(commands);
   return run;
 }
 

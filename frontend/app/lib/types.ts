@@ -57,6 +57,7 @@ export interface RunRepair {
   score_before: number;
   score_after: number | null;
   reward: number | null;
+  model_name?: string;
 }
 
 export interface ScoreBreakdown {
@@ -81,6 +82,8 @@ export interface Run {
   language: Language;
   taskId: string;
   taskTitle: string;
+  taskVersion?: string;
+  modelName?: string;
   status: RunStatus;
   verdict?: Verdict;
   /** Score as a fraction in [0.0, 1.0]. 1.0 = all tests passed. Display as percentage (×100). */
