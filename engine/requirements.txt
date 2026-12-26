@@ -10,3 +10,4 @@ yara-python
 pyyaml
 patch-ng
 pytest-asyncio
+render==1.17.0

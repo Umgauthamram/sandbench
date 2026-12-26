@@ -10,9 +10,13 @@ import tempfile
 from datetime import datetime, timezone
 
 import redis
-import docker
 
-from config import UPSTASH_REDIS_URL, LLM_PROVIDER, ENABLE_LEADERBOARD_PUBLISHING
+from config import (
+    UPSTASH_REDIS_URL,
+    LLM_PROVIDER,
+    ENABLE_LEADERBOARD_PUBLISHING,
+    SANDBOX_BACKEND,
+)
 from sandbox import runner, static_gate, monitor, review
 from sandbox.archive import extract_archive
 from sandbox.rules import Severity, Flag
@@ -502,7 +506,185 @@ def handle(job: dict) -> None:
                 r.set(run_key, json.dumps(run_data))
 
         else:
-            # B) Execute code in the hardened container
+            # B) Execute code in the configured sandbox backend
+            if SANDBOX_BACKEND == "render":
+                if not task or task.language != language:
+                    reason = f"Task '{task_id}' is not available for Render Sandbox scoring"
+                    logger.warning("Render run %s rejected: %s", run_id, reason)
+                    error_result = {
+                        "run_id": run_id,
+                        "status": "error",
+                        "verdict": None,
+                        "score": None,
+                        "outcome": "system_error",
+                        "flags": [],
+                        "stdout": "",
+                        "stderr": reason,
+                        "duration_ms": 0,
+                        "exit_code": -1,
+                        "finished_at": datetime.now(timezone.utc).isoformat() + "Z",
+                    }
+                    if run_data:
+                        run_data["status"] = "error"
+                        run_data["verdict"] = None
+                        run_data["score"] = None
+                        run_data["outcome"] = "system_error"
+                        run_data["finishedAt"] = error_result["finished_at"]
+                        run_data["logs"].append(f"[worker] {reason}")
+                        r.set(run_key, json.dumps(run_data))
+                    r.set(f"sandbench:run:{run_id}", json.dumps(error_result))
+                    return
+
+                def _record_sandbox_id(sb_id: str) -> None:
+                    if run_data:
+                        run_data["sandboxId"] = sb_id
+                        run_data["logs"].append(f"[render] created sandbox {sb_id}, waiting for readiness...")
+                        r.set(run_key, json.dumps(run_data))
+
+                if run_data:
+                    run_data["logs"].append("[render] executing hidden test suite once in Render Sandbox...")
+                    r.set(run_key, json.dumps(run_data))
+
+                score_res = scorer.score_submission(
+                    code,
+                    task,
+                    project_files=user_files,
+                    backend="render",
+                    on_sandbox_created=_record_sandbox_id,
+                )
+
+                finished_at = datetime.now(timezone.utc).isoformat() + "Z"
+                sb_id = score_res.get("sandbox_id")
+                duration_ms = int(score_res.get("duration_ms", 0) or 0)
+                exit_code = int(score_res.get("exit_code", -1))
+                raw_out = score_res.get("raw_output", "")
+
+                if score_res.get("infra_error"):
+                    err_msg = score_res.get("error_message") or "Render sandbox infrastructure error"
+                    result = {
+                        "run_id": run_id,
+                        "status": "error",
+                        "verdict": None,
+                        "score": None,
+                        "outcome": "system_error",
+                        "flags": [],
+                        "suggestions": [
+                            {
+                                "id": "sug_system_error",
+                                "category": "system",
+                                "message": f"**System Error**: {err_msg}",
+                            }
+                        ],
+                        "stdout": "",
+                        "stderr": err_msg,
+                        "duration_ms": duration_ms,
+                        "exit_code": exit_code,
+                        "finished_at": finished_at,
+                    }
+                    if sb_id:
+                        result["sandbox_id"] = sb_id
+                    if run_data:
+                        run_data["status"] = "error"
+                        run_data["verdict"] = None
+                        run_data["score"] = None
+                        run_data["outcome"] = "system_error"
+                        run_data["finishedAt"] = finished_at
+                        run_data["suggestions"] = result["suggestions"]
+                        run_data["logs"].append(f"[render] system error: {err_msg}")
+                        if sb_id:
+                            run_data["logs"].append(f"[render] sandbox {sb_id} termination requested")
+                        r.set(run_key, json.dumps(run_data))
+                    r.set(f"sandbench:run:{run_id}", json.dumps(result))
+                    return
+
+                if score_res.get("timed_out"):
+                    timeout_msg = score_res.get("error_message") or "Execution timed out"
+                    result = {
+                        "run_id": run_id,
+                        "status": "done",
+                        "verdict": "broken",
+                        "score": 0.0,
+                        "outcome": "timeout",
+                        "flags": [],
+                        "suggestions": [],
+                        "stdout": "",
+                        "stderr": timeout_msg,
+                        "duration_ms": duration_ms,
+                        "exit_code": exit_code,
+                        "finished_at": finished_at,
+                    }
+                    if sb_id:
+                        result["sandbox_id"] = sb_id
+                    if run_data:
+                        run_data["status"] = "done"
+                        run_data["verdict"] = "broken"
+                        run_data["score"] = 0.0
+                        run_data["outcome"] = "timeout"
+                        run_data["finishedAt"] = finished_at
+                        run_data["logs"].append(f"[render] {timeout_msg}")
+                        if sb_id:
+                            run_data["logs"].append(f"[render] sandbox {sb_id} terminated")
+                        r.set(run_key, json.dumps(run_data))
+                    r.set(f"sandbench:run:{run_id}", json.dumps(result))
+                    return
+
+                passed = int(score_res.get("passed", 0))
+                total = int(score_res.get("total", 0))
+                score = float(score_res.get("score", 0.0) or 0.0)
+                if total == 0 and exit_code != 0:
+                    verdict, status, outcome = "broken", "done", "execution_error"
+                elif total > 0 and passed == total:
+                    verdict, status, outcome = "clean", "done", "passed"
+                elif total > 0:
+                    verdict, status, outcome = "clean", "done", "failed_tests"
+                else:
+                    verdict, status, outcome = "broken", "done", "execution_error"
+
+                score_breakdown = {
+                    "passed": passed,
+                    "total": total,
+                    "score": score,
+                }
+                result = {
+                    "run_id": run_id,
+                    "status": status,
+                    "verdict": verdict,
+                    "score": score,
+                    "score_breakdown": score_breakdown,
+                    "outcome": outcome,
+                    "flags": [],
+                    "suggestions": [],
+                    "stdout": raw_out,
+                    "stderr": "",
+                    "duration_ms": duration_ms,
+                    "exit_code": exit_code,
+                    "finished_at": finished_at,
+                }
+                if sb_id:
+                    result["sandbox_id"] = sb_id
+                if run_data:
+                    run_data["status"] = status
+                    run_data["verdict"] = verdict
+                    run_data["score"] = score
+                    run_data["scoreBreakdown"] = score_breakdown
+                    run_data["outcome"] = outcome
+                    run_data["finishedAt"] = finished_at
+                    run_data["logs"].append(
+                        f"[scoring] {passed}/{total} tests passed (score {score:.2f})"
+                    )
+                    if raw_out:
+                        run_data["logs"].append("--- output ---")
+                        run_data["logs"].extend(raw_out.splitlines()[:80])
+                    if sb_id:
+                        run_data["logs"].append(f"[render] sandbox {sb_id} terminated")
+                    r.set(run_key, json.dumps(run_data))
+                r.set(f"sandbench:run:{run_id}", json.dumps(result))
+                logger.info(
+                    "Render job %s completed: %d/%d (score=%.2f, outcome=%s)",
+                    run_id, passed, total, score, outcome,
+                )
+                return
+
             logger.info("Spawning hardened sandbox container for job %s", run_id)
             if run_data:
                 run_data["logs"].append("[worker] spawning hardened container...")
@@ -976,25 +1158,34 @@ def handle(job: dict) -> None:
 
 def main() -> None:
     """Worker main loop."""
-    client = docker.from_env()
+    if SANDBOX_BACKEND == "render":
+        logger.info("SANDBOX_BACKEND=render — skipping Docker initialization")
+    elif SANDBOX_BACKEND == "docker":
+        import docker
 
-    # Run orphan cleanup on startup
-    runner.cleanup_orphans(client)
-    
-    # Pre-pull required sandbox images
-    for img in ["python:3.11-slim", "node:20-slim"]:
-        try:
-            logger.info("Checking sandbox image: %s", img)
-            client.images.get(img)
-        except docker.errors.ImageNotFound:
-            logger.info("Sandbox image %s not found locally. Pulling...", img)
+        client = docker.from_env()
+
+        # Run orphan cleanup on startup
+        runner.cleanup_orphans(client)
+
+        # Pre-pull required sandbox images
+        for img in ["python:3.11-slim", "node:20-slim"]:
             try:
-                client.images.pull(img)
-                logger.info("Successfully pulled sandbox image: %s", img)
-            except Exception as pull_err:
-                logger.warning("Failed to pull sandbox image %s: %s", img, pull_err)
-        except Exception as e:
-            logger.warning("Failed to verify sandbox image %s: %s", img, e)
+                logger.info("Checking sandbox image: %s", img)
+                client.images.get(img)
+            except docker.errors.ImageNotFound:
+                logger.info("Sandbox image %s not found locally. Pulling...", img)
+                try:
+                    client.images.pull(img)
+                    logger.info("Successfully pulled sandbox image: %s", img)
+                except Exception as pull_err:
+                    logger.warning("Failed to pull sandbox image %s: %s", img, pull_err)
+            except Exception as e:
+                logger.warning("Failed to verify sandbox image %s: %s", img, e)
+    else:
+        raise ValueError(
+            f"Unsupported SANDBOX_BACKEND={SANDBOX_BACKEND!r}; expected 'docker' or 'render'"
+        )
 
     # Publish real task registry to Redis on startup
     try:

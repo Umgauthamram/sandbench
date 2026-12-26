@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 from scoring.registry import Task
 from sandbox import runner, monitor
+import config
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,9 @@ def _parse_pytest_fraction(output: str) -> Dict[str, Any]:
 def score_submission(
     code: str,
     task: Task,
-    project_files: Optional[Dict[str, str]] = None
+    project_files: Optional[Dict[str, str]] = None,
+    backend: Optional[str] = None,
+    on_sandbox_created=None,
 ) -> Dict[str, Any]:
     """Run the task's hidden test suite against the submission and score it.
 
@@ -175,24 +178,83 @@ def score_submission(
             mem_override = task.resource_overrides.mem_limit
             cpus_override = task.resource_overrides.cpus
 
-        # Run the test suite inside a fresh hardened sandbox
-        run_res = runner.run(
-            code,
-            task.language,
-            image=image,
-            extra_files=extra_files,
-            command=run_cmd,
-            timeout_seconds=timeout_override,
-            mem_limit=mem_override,
-            cpus=cpus_override,
-        )
+        effective_backend = (backend or config.SANDBOX_BACKEND or "docker").strip().lower()
+
+        # Run the test suite inside a fresh isolated sandbox
+        if effective_backend == "render":
+            from sandbox import render_runner
+
+            run_res = render_runner.run(
+                code,
+                task.language,
+                extra_files=extra_files,
+                command=run_cmd,
+                timeout_seconds=timeout_override,
+                on_sandbox_created=on_sandbox_created,
+            )
+        else:
+            run_res = runner.run(
+                code,
+                task.language,
+                image=image,
+                extra_files=extra_files,
+                command=run_cmd,
+                timeout_seconds=timeout_override,
+                mem_limit=mem_override,
+                cpus=cpus_override,
+            )
 
         # Combine stdout + stderr for parsing (pytest may write to either)
         raw_output = (run_res.stdout + "\n" + run_res.stderr).strip()
         truncated = raw_output[:4000]
 
+        if getattr(run_res, "infra_error", False):
+            return {
+                "score": None,
+                "passed": 0,
+                "total": 0,
+                "raw_output": truncated,
+                "infra_error": True,
+                "timed_out": False,
+                "error_message": getattr(run_res, "error_message", None) or "Sandbox infrastructure error",
+                "exit_code": run_res.exit_code,
+                "duration_ms": run_res.duration_ms,
+                "sandbox_id": getattr(run_res, "sandbox_id", None),
+                "isolation": {
+                    "runtime": run_res.runtime,
+                    "level": run_res.isolation,
+                    "note": run_res.isolation_note,
+                },
+                "flags": [],
+            }
+
+        if run_res.timed_out:
+            return {
+                "score": 0.0,
+                "passed": 0,
+                "total": 0,
+                "raw_output": truncated,
+                "infra_error": False,
+                "timed_out": True,
+                "error_message": getattr(run_res, "error_message", None) or "Execution timed out",
+                "exit_code": run_res.exit_code,
+                "duration_ms": run_res.duration_ms,
+                "sandbox_id": getattr(run_res, "sandbox_id", None),
+                "isolation": {
+                    "runtime": run_res.runtime,
+                    "level": run_res.isolation,
+                    "note": run_res.isolation_note,
+                },
+                "flags": [],
+            }
+
         result = _parse_pytest_fraction(raw_output)
         result["raw_output"] = truncated
+        result["infra_error"] = False
+        result["timed_out"] = False
+        result["exit_code"] = run_res.exit_code
+        result["duration_ms"] = run_res.duration_ms
+        result["sandbox_id"] = getattr(run_res, "sandbox_id", None)
 
         # Record which isolation boundary produced this score. A verdict is only
         # as trustworthy as the sandbox behind it, so it travels with the result.
@@ -202,18 +264,22 @@ def score_submission(
             "note": run_res.isolation_note,
         }
 
-        # Collect runtime security flags from the scoring container
-        result["flags"] = monitor.collect(
-            run_res.container_attrs,
-            run_res.fs_diff,
-            run_res.stdout,
-            run_res.stderr,
-            run_res.timed_out
-        )
+        # Collect runtime security flags ONLY for Docker runs; never fabricate
+        # Docker-specific monitoring evidence for Render Sandboxes.
+        if effective_backend == "render":
+            result["flags"] = []
+        else:
+            result["flags"] = monitor.collect(
+                run_res.container_attrs,
+                run_res.fs_diff,
+                run_res.stdout,
+                run_res.stderr,
+                run_res.timed_out,
+            )
 
         logger.info(
-            "Scoring result for task %s: %d/%d passed, score=%.2f",
-            task.id, result["passed"], result["total"], result["score"],
+            "Scoring result for task %s: %d/%d passed, score=%.2f (backend=%s)",
+            task.id, result["passed"], result["total"], result["score"], effective_backend,
         )
         return result
 

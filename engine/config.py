@@ -16,10 +16,28 @@ if engine_env.exists():
 UPSTASH_REDIS_URL = os.environ.get("UPSTASH_REDIS_URL", "redis://localhost:6379")
 
 # Sandbox Configuration
+# Explicit backend selection: "docker" (local Docker daemon) or "render" (Render Sandboxes)
+SANDBOX_BACKEND = os.environ.get("SANDBOX_BACKEND", "docker").strip().lower()
 SANDBOX_MEM_LIMIT = os.environ.get("SANDBOX_MEM_LIMIT", "256m")
 SANDBOX_CPUS = float(os.environ.get("SANDBOX_CPUS", "0.5"))
 SANDBOX_PIDS_LIMIT = int(os.environ.get("SANDBOX_PIDS_LIMIT", "64"))
 SANDBOX_TIMEOUT_SECONDS = int(os.environ.get("SANDBOX_TIMEOUT_SECONDS", "20"))
+SANDBOX_OUTPUT_CAP_BYTES = int(os.environ.get("SANDBOX_OUTPUT_CAP_BYTES", "65536"))
+
+# Render Sandbox Configuration (used only when SANDBOX_BACKEND=render)
+RENDER_API_KEY = os.environ.get("RENDER_API_KEY", "").strip()
+RENDER_WORKSPACE_ID = os.environ.get("RENDER_WORKSPACE_ID", "").strip()
+RENDER_SANDBOX_GROUP_ID = os.environ.get("RENDER_SANDBOX_GROUP_ID", "").strip()
+RENDER_SANDBOX_IMAGE_ID = os.environ.get("RENDER_SANDBOX_IMAGE_ID", "").strip()
+RENDER_SANDBOX_PLAN = os.environ.get("RENDER_SANDBOX_PLAN", "").strip()
+RENDER_SANDBOX_REGION = os.environ.get("RENDER_SANDBOX_REGION", "").strip()
+# Backstop microVM lifetime in case the worker crashes before terminating.
+RENDER_SANDBOX_TIMEOUT_SECONDS = int(
+    os.environ.get("RENDER_SANDBOX_TIMEOUT_SECONDS", "120")
+)
+RENDER_SANDBOX_WAIT_SECONDS = float(
+    os.environ.get("RENDER_SANDBOX_WAIT_SECONDS", "60")
+)
 
 # Isolation runtime for the sandbox container.
 #   "auto"  - use gVisor (runsc) when the daemon has it, else fall back to runc

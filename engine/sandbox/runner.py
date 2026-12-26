@@ -70,6 +70,7 @@ TMPFS = {"/tmp": "rw,size=16m,mode=1777"}
 # ---------------------------------------------------------------------------
 ISOLATION_GVISOR = "gvisor"
 ISOLATION_SHARED_KERNEL = "shared-kernel"
+ISOLATION_RENDER = "render-microvm"
 
 # gVisor runtime names, in preferred order. runsc-kvm uses KVM as the platform
 # switch (faster syscalls) but is still the same Sentry boundary.
@@ -223,6 +224,10 @@ class RunResult:
     runtime: str = "runc"
     isolation: str = ISOLATION_SHARED_KERNEL
     isolation_note: str = ""
+    # Optional metadata for non-Docker backends (e.g. Render Sandboxes).
+    sandbox_id: Optional[str] = None
+    infra_error: bool = False
+    error_message: Optional[str] = None
 
 
 def _load_security_opt(audit: bool = False) -> List[str]:
