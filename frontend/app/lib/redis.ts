@@ -40,6 +40,29 @@ async function command<T = unknown>(args: (string | number)[]): Promise<T> {
   return data.result;
 }
 
+/**
+ * Execute multiple Redis commands atomically using Upstash REST `/multi-exec`.
+ * Equivalent to MULTI ... EXEC on standard Redis.
+ */
+async function multiExec(commands: (string | number)[][]): Promise<unknown[]> {
+  if (!redisConfigured) throw new Error("Upstash Redis is not configured");
+  const baseUrl = URL!.replace(/\/+$/, "");
+  const res = await fetch(`${baseUrl}/multi-exec`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${TOKEN}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(commands),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`Upstash multi-exec error ${res.status}: ${await res.text()}`);
+  }
+  const data = (await res.json()) as { result: unknown }[];
+  return data.map((item) => item.result);
+}
+
 export const redis = {
   get: (key: string) => command<string | null>(["GET", key]),
   set: (key: string, value: string) => command(["SET", key, value]),
@@ -59,4 +82,5 @@ export const redis = {
   hget: (key: string, field: string) => command<string | null>(["HGET", key, field]),
   incr: (key: string) => command<number>(["INCR", key]),
   expire: (key: string, seconds: number) => command<number>(["EXPIRE", key, seconds]),
+  multiExec,
 };

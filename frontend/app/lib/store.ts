@@ -126,14 +126,20 @@ export async function createRun(input: SubmitInput): Promise<Run> {
     return run;
   }
 
-  await redis.set(RUN_KEY(id), JSON.stringify(run));
-  await redis.lpush(RUNS_INDEX, id);
-  // Hand the job to the worker. payload travels with the job so the worker
-  // can copy it into the sandbox.
-  await redis.lpush(
-    JOB_QUEUE,
-    JSON.stringify({ runId: id, language, userId, userName, ...input }),
-  );
+  const jobPayload = JSON.stringify({
+    runId: id,
+    language,
+    userId,
+    userName,
+    ...input,
+  });
+
+  // Atomically create the run record, index it, and enqueue the job.
+  await redis.multiExec([
+    ["SET", RUN_KEY(id), JSON.stringify(run)],
+    ["LPUSH", RUNS_INDEX, id],
+    ["LPUSH", JOB_QUEUE, jobPayload],
+  ]);
   return run;
 }
 

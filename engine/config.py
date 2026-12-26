@@ -73,3 +73,8 @@ RATIO_LIMIT = float(os.environ.get("RATIO_LIMIT", 100.0))
 ENABLE_LEADERBOARD_PUBLISHING = os.environ.get(
     "ENABLE_LEADERBOARD_PUBLISHING", "0"
 ).strip().lower() in ("1", "true", "yes", "on")
+
+# Reliable Queue Settings
+JOB_LEASE_SECONDS = int(os.environ.get("JOB_LEASE_SECONDS", "180"))
+JOB_MAX_ATTEMPTS = int(os.environ.get("JOB_MAX_ATTEMPTS", "2"))
+QUEUE_POLL_TIMEOUT_SECONDS = int(os.environ.get("QUEUE_POLL_TIMEOUT_SECONDS", "5"))

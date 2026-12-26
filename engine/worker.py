@@ -16,7 +16,11 @@ from config import (
     LLM_PROVIDER,
     ENABLE_LEADERBOARD_PUBLISHING,
     SANDBOX_BACKEND,
+    JOB_LEASE_SECONDS,
+    JOB_MAX_ATTEMPTS,
+    QUEUE_POLL_TIMEOUT_SECONDS,
 )
+import queue_state
 from sandbox import runner, static_gate, monitor, review
 from sandbox.archive import extract_archive
 from sandbox.rules import Severity, Flag
@@ -181,6 +185,11 @@ def handle(job: dict) -> None:
     run_id = job.get("runId") or job.get("id")
     if not run_id:
         logger.error("Job missing run ID")
+        return
+
+    # Prevent duplicate execution or result overwrites for already-completed runs.
+    if queue_state.is_completed(r, run_id):
+        logger.info("Skipping duplicate delivery for already-completed run %s", run_id)
         return
 
     code = job.get("payload") or job.get("code") or ""
@@ -1195,13 +1204,40 @@ def main() -> None:
     except Exception as exc:
         logger.exception("[worker] failed to publish task registry: %s", exc)
     
+    # Recover any jobs stranded in processing before polling for new work.
+    try:
+        recovered = queue_state.requeue_stale_jobs(
+            r,
+            lease_seconds=JOB_LEASE_SECONDS,
+            max_attempts=JOB_MAX_ATTEMPTS,
+        )
+        if any(recovered.values()):
+            logger.info("[worker] startup queue recovery: %s", recovered)
+    except Exception as rec_err:
+        logger.warning("[worker] startup queue recovery failed: %s", rec_err)
+
     logger.info("worker up, waiting for jobs...")
+    last_recovery = 0.0
     while True:
         try:
-            # BRPOP blocks until a job arrives; returns (key, value)
-            _, raw = r.brpop(JOBS_KEY)
-            job = json.loads(raw)
+            import time as _time
+            now = _time.time()
+            if now - last_recovery >= 30.0:
+                last_recovery = now
+                queue_state.requeue_stale_jobs(
+                    r,
+                    lease_seconds=JOB_LEASE_SECONDS,
+                    max_attempts=JOB_MAX_ATTEMPTS,
+                    now=now,
+                )
+
+            claimed = queue_state.claim_job(r, timeout=QUEUE_POLL_TIMEOUT_SECONDS)
+            if not claimed:
+                continue
+            raw, job = claimed
+            run_id = job.get("runId") or job.get("id")
             handle(job)
+            queue_state.ack_job(r, raw, run_id, mark_completed=bool(run_id))
         except KeyboardInterrupt:
             logger.info("Worker shutting down...")
             break
