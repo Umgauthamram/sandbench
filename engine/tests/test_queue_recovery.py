@@ -4,81 +4,18 @@ import json
 import zipfile
 from unittest.mock import patch
 
+import fakeredis
+import pytest
+from redis.exceptions import ConnectionError, ResponseError
+
 import queue_state
 from sandbox import archive, render_runner
 from scoring import registry as task_registry
 from scoring import score as scorer
 
 
-class _FakeRedis:
-    """Minimal in-memory Redis stub supporting queue_state commands."""
-
-    def __init__(self):
-        self.kv = {}
-        self.lists = {}
-        self.hashes = {}
-        self.sets = {}
-
-    def get(self, key):
-        return self.kv.get(key)
-
-    def set(self, key, value):
-        self.kv[key] = value
-        return True
-
-    def lpush(self, key, value):
-        self.lists.setdefault(key, []).insert(0, value)
-        return len(self.lists[key])
-
-    def lrange(self, key, start, stop):
-        items = list(self.lists.get(key, []))
-        if stop == -1:
-            return items[start:]
-        return items[start:stop + 1]
-
-    def lrem(self, key, count, value):
-        items = self.lists.get(key, [])
-        removed = 0
-        if count == 0:
-            new_items = [x for x in items if x != value]
-            removed = len(items) - len(new_items)
-            self.lists[key] = new_items
-        return removed
-
-    def brpoplpush(self, src, dst, timeout=0):
-        items = self.lists.get(src, [])
-        if not items:
-            return None
-        val = items.pop()
-        self.lists.setdefault(dst, []).insert(0, val)
-        return val
-
-    def hset(self, key, field, value):
-        self.hashes.setdefault(key, {})[field] = value
-        return 1
-
-    def hget(self, key, field):
-        return self.hashes.get(key, {}).get(field)
-
-    def hdel(self, key, field):
-        return 1 if self.hashes.get(key, {}).pop(field, None) is not None else 0
-
-    def hincrby(self, key, field, amount=1):
-        h = self.hashes.setdefault(key, {})
-        val = int(h.get(field, 0)) + amount
-        h[field] = str(val)
-        return val
-
-    def sadd(self, key, member):
-        self.sets.setdefault(key, set()).add(member)
-        return 1
-
-    def sismember(self, key, member):
-        return member in self.sets.get(key, set())
-
-
 def test_claim_and_ack_lifecycle():
-    r = _FakeRedis()
+    r = fakeredis.FakeRedis(decode_responses=True)
     raw = json.dumps({"runId": "run_1", "taskId": "fizzbuzz"})
     r.lpush(queue_state.JOBS_KEY, raw)
 
@@ -97,7 +34,7 @@ def test_claim_and_ack_lifecycle():
 
 
 def test_requeue_stale_job_and_dlq_after_max_attempts():
-    r = _FakeRedis()
+    r = fakeredis.FakeRedis(decode_responses=True)
     raw = json.dumps({"runId": "run_2", "taskId": "fizzbuzz"})
     r.lpush(queue_state.JOBS_KEY, raw)
     r.set("run:run_2", json.dumps({"id": "run_2", "status": "running", "logs": []}))
@@ -126,7 +63,7 @@ def test_requeue_stale_job_and_dlq_after_max_attempts():
 
 
 def test_duplicate_completed_job_is_acked_not_requeued():
-    r = _FakeRedis()
+    r = fakeredis.FakeRedis(decode_responses=True)
     raw = json.dumps({"runId": "run_3", "taskId": "fizzbuzz"})
     r.lpush(queue_state.PROCESSING_KEY, raw)
     r.set("sandbench:run:run_3", json.dumps({"run_id": "run_3", "status": "done", "score": 1.0}))
@@ -137,6 +74,79 @@ def test_duplicate_completed_job_is_acked_not_requeued():
     assert r.lrange(queue_state.PROCESSING_KEY, 0, -1) == []
     # Existing result preserved
     assert json.loads(r.get("sandbench:run:run_3"))["score"] == 1.0
+
+
+@pytest.mark.parametrize("max_attempts", [1, 2])
+def test_recovery_survives_lost_redis_response(max_attempts):
+    r = fakeredis.FakeRedis(decode_responses=True)
+    run_id = "run_lost_response"
+    raw = json.dumps({"runId": run_id})
+    r.lpush(queue_state.JOBS_KEY, raw)
+    r.set(f"run:{run_id}", json.dumps({"status": "running", "logs": []}))
+    queue_state.claim_job(r, now=100.0)
+    run_eval = r.eval
+
+    def execute_then_disconnect(*args):
+        run_eval(*args)
+        raise ConnectionError("response lost after Redis executed the script")
+
+    with patch.object(r, "eval", side_effect=execute_then_disconnect):
+        with pytest.raises(ConnectionError):
+            queue_state.requeue_stale_jobs(r, max_attempts=max_attempts, now=300.0)
+
+    assert queue_state.requeue_stale_jobs(r, max_attempts=max_attempts, now=301.0) == {
+        "requeued": 0, "acked_completed": 0, "dlq": 0,
+    }
+    destination = queue_state.DLQ_KEY if max_attempts == 1 else queue_state.JOBS_KEY
+    assert r.lrange(destination, 0, -1) == [raw]
+    assert r.lrange(queue_state.PROCESSING_KEY, 0, -1) == []
+    if max_attempts == 1:
+        assert queue_state.is_completed(r, run_id)
+        assert json.loads(r.get(f"run:{run_id}"))["outcome"] == "system_error"
+
+
+def test_recovery_failed_destination_write_keeps_processing_job():
+    r = fakeredis.FakeRedis(decode_responses=True)
+    raw = json.dumps({"runId": "run_write_error"})
+    r.lpush(queue_state.JOBS_KEY, raw)
+    queue_state.claim_job(r, now=100.0)
+    r.set(queue_state.JOBS_KEY, "wrong Redis type")
+
+    with pytest.raises(ResponseError, match="WRONGTYPE"):
+        queue_state.requeue_stale_jobs(r, now=300.0)
+
+    assert r.lrange(queue_state.PROCESSING_KEY, 0, -1) == [raw]
+    assert r.hget(queue_state.LEASES_KEY, "run_write_error") == "100.0"
+    r.delete(queue_state.JOBS_KEY)
+    assert queue_state.requeue_stale_jobs(r, now=301.0)["requeued"] == 1
+    assert r.lrange(queue_state.JOBS_KEY, 0, -1) == [raw]
+
+
+def test_recovery_rechecks_lease_before_moving_job():
+    r = fakeredis.FakeRedis(decode_responses=True)
+    raw = json.dumps({"runId": "run_changed_lease"})
+    r.lpush(queue_state.JOBS_KEY, raw)
+    queue_state.claim_job(r, now=100.0)
+    run_eval = r.eval
+
+    def refresh_lease_then_execute(*args):
+        r.hset(queue_state.LEASES_KEY, "run_changed_lease", "300.0")
+        return run_eval(*args)
+
+    with patch.object(r, "eval", side_effect=refresh_lease_then_execute):
+        assert queue_state.requeue_stale_jobs(r, now=300.0)["requeued"] == 0
+
+    assert r.lrange(queue_state.PROCESSING_KEY, 0, -1) == [raw]
+    assert r.lrange(queue_state.JOBS_KEY, 0, -1) == []
+
+
+@pytest.mark.parametrize("raw", ["", "not JSON", "[]", '{"taskId":"fizzbuzz"}'])
+def test_claim_moves_malformed_job_to_dlq(raw):
+    r = fakeredis.FakeRedis(decode_responses=True)
+    r.lpush(queue_state.JOBS_KEY, raw)
+    assert queue_state.claim_job(r, now=100.0) is None
+    assert r.lrange(queue_state.DLQ_KEY, 0, -1) == [raw]
+    assert r.lrange(queue_state.PROCESSING_KEY, 0, -1) == []
 
 
 def test_equivalent_inputs_paste_rawfile_zip_same_scoring_path():

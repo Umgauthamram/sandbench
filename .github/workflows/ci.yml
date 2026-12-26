@@ -21,8 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          if [ -f engine/requirements.txt ]; then pip install -r engine/requirements.txt; fi
-          pip install pytest pytest-asyncio requests pydantic pyyaml
+          python -m pip install -r engine/requirements-test.txt
 
       - name: Run unit tests (excluding docker integration)
         run: |
