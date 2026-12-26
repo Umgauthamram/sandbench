@@ -1,4 +1,7 @@
 """Mocked unit tests for the Render Sandbox runner and scoring path."""
+import shlex
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -184,6 +187,35 @@ def test_render_runner_marks_missing_exit_code_as_infra_error():
     res = render_runner.run("print('x')\n", client=_FakeRenderClient(api))
     assert res.infra_error is True
     assert "without an exit code" in (res.error_message or "")
+    assert api.terminated == ["sbx-test-123"]
+
+
+def test_remote_command_stops_silent_process():
+    remote_command = render_runner._build_remote_command(
+        [sys.executable, "-c", "import time; time.sleep(30)"], 1
+    )
+    prefix = "cd /workspace && "
+    assert remote_command.startswith(prefix)
+    interpreter, *args = shlex.split(remote_command.removeprefix(prefix))
+    assert interpreter == "python"
+    result = subprocess.run([sys.executable, *args], capture_output=True, timeout=10)
+    assert result.returncode == 124
+    assert result.stdout == b""
+
+
+def test_render_runner_classifies_command_timeout_and_terminates():
+    api = _FakeSandboxesAPI(events=[SandboxExecExit(124)])
+    res = render_runner.run("pass\n", timeout_seconds=1, client=_FakeRenderClient(api))
+    assert res.timed_out is True
+    assert res.infra_error is False
+    assert api.terminated == ["sbx-test-123"]
+
+
+def test_render_runner_classifies_transport_timeout_as_infrastructure_error():
+    api = _FakeSandboxesAPI(exec_error=TimeoutError("transport failed"))
+    res = render_runner.run("pass\n", client=_FakeRenderClient(api))
+    assert res.timed_out is False
+    assert res.infra_error is True
     assert api.terminated == ["sbx-test-123"]
 
 

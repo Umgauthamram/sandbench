@@ -28,6 +28,18 @@ from sandbox.runner import ISOLATION_RENDER, RunResult
 
 logger = logging.getLogger(__name__)
 
+# Run the deadline inside the sandbox so it also applies to a silent command.
+# 124 is reserved for the wrapper; pytest's own exit codes are 0 through 6.
+_TIMEOUT_EXIT_CODE = 124
+_DEADLINE_SCRIPT = (
+    "import subprocess, sys\n"
+    "try:\n"
+    "    result = subprocess.run(sys.argv[2:], timeout=int(sys.argv[1]))\n"
+    "except subprocess.TimeoutExpired:\n"
+    f"    sys.exit({_TIMEOUT_EXIT_CODE})\n"
+    "sys.exit(result.returncode)\n"
+)
+
 
 class RenderConfigError(RuntimeError):
     """Raised when required Render Sandbox configuration is missing."""
@@ -83,10 +95,8 @@ def _append_capped(buf: List[str], current_bytes: int, chunk: str, cap: int) -> 
 
 def _build_remote_command(command: List[str], timeout_val: int) -> str:
     """Wrap a trusted command list with a shell-safe execution timeout."""
-    cmd_str = shlex.join(command)
-    # Run inside /workspace with `timeout` if available; Python fallback is handled
-    # by wall-clock tracking while reading the exec stream.
-    return f"cd /workspace && {cmd_str}"
+    argv = ["python", "-I", "-c", _DEADLINE_SCRIPT, str(timeout_val), *command]
+    return f"cd /workspace && {shlex.join(argv)}"
 
 
 def _write_staged_files(
@@ -162,9 +172,8 @@ def run(
             error_message=f"Unsupported language for Render Sandbox backend: {lang}",
         )
 
-    exec_timeout = config.SANDBOX_TIMEOUT_SECONDS
-    if timeout_seconds is not None:
-        exec_timeout = min(max(1, int(timeout_seconds)), 60)
+    configured_timeout = config.SANDBOX_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    exec_timeout = min(max(1, int(configured_timeout)), 60)
 
     output_cap = max(1024, int(config.SANDBOX_OUTPUT_CAP_BYTES))
     file_name = "solution.py"
@@ -189,7 +198,7 @@ def run(
         create_kwargs: Dict[str, Any] = {
             "owner_id": config.RENDER_WORKSPACE_ID or None,
             "image": config.RENDER_SANDBOX_IMAGE_ID or None,
-            "timeout_seconds": max(30, int(config.RENDER_SANDBOX_TIMEOUT_SECONDS)),
+            "timeout_seconds": max(60, int(config.RENDER_SANDBOX_TIMEOUT_SECONDS)),
             "network_policy": _make_deny_all_policy(),
             "expose_ports": [],
             "env": {},
@@ -227,16 +236,11 @@ def run(
             for local_path, remote_path in mappings:
                 sandboxes.copy_to(sandbox_id, local_path, remote_path)
 
-        # Execute the trusted command with wall-clock deadline and capped output.
+        # The command wrapper enforces the deadline independently of this stream.
         remote_cmd = _build_remote_command(run_cmd, exec_timeout)
-        exec_started = time.perf_counter()
         saw_exit = False
 
         for event in sandboxes.exec(sandbox_id, remote_cmd):
-            if (time.perf_counter() - exec_started) > exec_timeout:
-                timed_out = True
-                break
-
             event_type = type(event).__name__
             if hasattr(event, "exit_code") and event_type == "SandboxExecExit":
                 exit_code = int(event.exit_code)
@@ -254,20 +258,15 @@ def run(
             elif hasattr(event, "data"):
                 stdout_bytes = _append_capped(stdout_parts, stdout_bytes, str(event.data), output_cap)
 
-        if not timed_out and not saw_exit:
+        timed_out = saw_exit and exit_code == _TIMEOUT_EXIT_CODE
+        if not saw_exit:
             infra_error = True
             error_message = "Render sandbox command ended without an exit code"
 
     except Exception as exc:
-        # Distinguish timeout errors from provider/infrastructure errors.
-        exc_name = type(exc).__name__
-        if "Timeout" in exc_name and sandbox_id is not None and "Wait" not in exc_name:
-            timed_out = True
-            error_message = f"Execution timed out ({exc_name})"
-        else:
-            infra_error = True
-            error_message = f"Render sandbox error: {exc_name}: {exc}"
-            logger.exception("Render sandbox infrastructure failure (sandbox_id=%s): %s", sandbox_id, exc)
+        infra_error = True
+        error_message = f"Render sandbox error: {type(exc).__name__}: {exc}"
+        logger.exception("Render sandbox infrastructure failure (sandbox_id=%s): %s", sandbox_id, exc)
     finally:
         if sandbox_id and sandboxes is not None:
             try:
