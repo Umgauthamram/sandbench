@@ -51,12 +51,16 @@ def _validate_render_config() -> None:
         missing.append("RENDER_API_KEY")
     if not config.RENDER_WORKSPACE_ID:
         missing.append("RENDER_WORKSPACE_ID")
-    if not config.RENDER_SANDBOX_IMAGE_ID:
-        missing.append("RENDER_SANDBOX_IMAGE_ID")
+    if not (config.RENDER_SANDBOX_IMAGE_ID or config.RENDER_SANDBOX_SNAPSHOT_ID):
+        missing.append("RENDER_SANDBOX_IMAGE_ID or RENDER_SANDBOX_SNAPSHOT_ID")
+    if config.RENDER_SANDBOX_SNAPSHOT_ID and not config.RENDER_SANDBOX_GROUP_ID:
+        missing.append("RENDER_SANDBOX_GROUP_ID")
     if missing:
         raise RenderConfigError(
             f"Missing required Render Sandbox setting(s): {', '.join(missing)}"
         )
+    if config.RENDER_SANDBOX_IMAGE_ID and config.RENDER_SANDBOX_SNAPSHOT_ID:
+        raise RenderConfigError("Configure either a Render sandbox image or a snapshot.")
 
 
 def _create_default_client() -> Any:
@@ -197,13 +201,16 @@ def run(
 
         create_kwargs: Dict[str, Any] = {
             "owner_id": config.RENDER_WORKSPACE_ID or None,
-            "image": config.RENDER_SANDBOX_IMAGE_ID or None,
             "timeout_seconds": max(60, int(config.RENDER_SANDBOX_TIMEOUT_SECONDS)),
             "network_policy": _make_deny_all_policy(),
             "expose_ports": [],
             "env": {},
             "wait": False,
         }
+        if config.RENDER_SANDBOX_SNAPSHOT_ID:
+            create_kwargs["snapshot_id"] = config.RENDER_SANDBOX_SNAPSHOT_ID
+        elif config.RENDER_SANDBOX_IMAGE_ID:
+            create_kwargs["image"] = config.RENDER_SANDBOX_IMAGE_ID
         if config.RENDER_SANDBOX_GROUP_ID:
             create_kwargs["sandbox_group_id"] = config.RENDER_SANDBOX_GROUP_ID
         if config.RENDER_SANDBOX_PLAN:

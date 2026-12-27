@@ -154,6 +154,21 @@ def test_render_runner_terminates_even_when_wait_fails():
     assert api.terminated == ["sbx-test-123"]
 
 
+def test_render_runner_restores_snapshot_with_network_blocked(monkeypatch):
+    monkeypatch.setattr(config, "RENDER_SANDBOX_IMAGE_ID", "")
+    monkeypatch.setattr(config, "RENDER_SANDBOX_SNAPSHOT_ID", "snapshot-test")
+    monkeypatch.setattr(config, "RENDER_SANDBOX_GROUP_ID", "group-test")
+    api = _FakeSandboxesAPI()
+    res = render_runner.run("pass\n", client=_FakeRenderClient(api))
+
+    assert res.infra_error is False
+    assert api.create_kwargs["snapshot_id"] == "snapshot-test"
+    assert api.create_kwargs["sandbox_group_id"] == "group-test"
+    assert "image" not in api.create_kwargs
+    assert api.create_kwargs["network_policy"].type == "deny-all"
+    assert api.terminated == ["sbx-test-123"]
+
+
 def test_render_runner_handles_create_failure_without_terminate():
     api = _FakeSandboxesAPI(create_error=RuntimeError("quota exceeded"))
     res = render_runner.run(

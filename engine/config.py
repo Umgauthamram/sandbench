@@ -29,6 +29,7 @@ RENDER_API_KEY = os.environ.get("RENDER_API_KEY", "").strip()
 RENDER_WORKSPACE_ID = os.environ.get("RENDER_WORKSPACE_ID", "").strip()
 RENDER_SANDBOX_GROUP_ID = os.environ.get("RENDER_SANDBOX_GROUP_ID", "").strip()
 RENDER_SANDBOX_IMAGE_ID = os.environ.get("RENDER_SANDBOX_IMAGE_ID", "").strip()
+RENDER_SANDBOX_SNAPSHOT_ID = os.environ.get("RENDER_SANDBOX_SNAPSHOT_ID", "").strip()
 RENDER_SANDBOX_PLAN = os.environ.get("RENDER_SANDBOX_PLAN", "").strip()
 RENDER_SANDBOX_REGION = os.environ.get("RENDER_SANDBOX_REGION", "").strip()
 # Backstop microVM lifetime in case the worker crashes before terminating.

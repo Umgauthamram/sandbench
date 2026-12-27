@@ -47,3 +47,7 @@ engine/traces.jsonl
 engine/submit_test_run.py
 engine/run-artifacts/
 run-artifacts/
+
+# Learning Documentation
+learning/
+engineering-learning/
