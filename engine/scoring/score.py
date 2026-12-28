@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, Optional
 
 from scoring.registry import Task
+from scoring import trusted_report
 from sandbox import runner, monitor
 import config
 
@@ -167,7 +168,19 @@ def score_submission(
         image = "sandbench/python:golden" if task.language.lower() == "python" else None
 
         # Remove --tb=no to ensure traceback is printed for the security monitor
-        run_cmd = [arg for arg in task.test_command if not arg.startswith("--tb=")]
+        base_cmd = [arg for arg in task.test_command if not arg.startswith("--tb=")]
+        use_trusted_report = task.language.lower() == "python" and "pytest" in base_cmd
+        nonce = trusted_report.generate_nonce() if use_trusted_report else ""
+        expected_tests = (
+            trusted_report.collect_expected_tests(tests_dir)
+            if use_trusted_report
+            else []
+        )
+        run_cmd = (
+            trusted_report.build_trusted_pytest_command(base_cmd, nonce)
+            if use_trusted_report
+            else base_cmd
+        )
 
         # Retrieve resource overrides from task if present
         timeout_override = None
@@ -204,9 +217,15 @@ def score_submission(
                 cpus=cpus_override,
             )
 
-        # Combine stdout + stderr for parsing (pytest may write to either)
-        raw_output = (run_res.stdout + "\n" + run_res.stderr).strip()
-        truncated = raw_output[:4000]
+        # Combine stdout + stderr for parsing; strip internal report framing
+        # before storing user-visible raw_output so the nonce never leaks.
+        combined_output = (run_res.stdout + "\n" + run_res.stderr).strip()
+        visible_output = (
+            trusted_report.strip_report_lines(combined_output, nonce)
+            if use_trusted_report
+            else combined_output
+        )
+        truncated = visible_output[:4000]
 
         if getattr(run_res, "infra_error", False):
             return {
@@ -248,7 +267,28 @@ def score_submission(
                 "flags": [],
             }
 
-        result = _parse_pytest_fraction(raw_output)
+        parsed_trusted = (
+            trusted_report.parse_trusted_report(
+                combined_output,
+                nonce,
+                expected_tests=expected_tests,
+            )
+            if use_trusted_report
+            else None
+        )
+        if parsed_trusted is not None:
+            result = parsed_trusted
+        elif use_trusted_report and "__SB_REPORT_" in combined_output:
+            # A report marker was attempted but failed nonce/JSON validation.
+            result = {
+                "score": 0.0,
+                "passed": 0,
+                "total": len(expected_tests),
+                "score_source": "invalid_report",
+            }
+        else:
+            result = _parse_pytest_fraction(visible_output)
+            result["score_source"] = "legacy_output_parse"
         result["raw_output"] = truncated
         result["infra_error"] = False
         result["timed_out"] = False
