@@ -98,11 +98,30 @@ def run_model_eval(
     # Drive the EXISTING environment. reset() scores the baseline inside the
     # hardened sandbox; step(submit_patch) applies the patch and re-scores.
     env = SandbenchRepairEnv()
-    env.reset(task_id, broken_code)
+    obs_before = env.reset(task_id, broken_code)
+    if obs_before.get("infra_error") or env.score_before is None:
+        return {
+            "status": "error",
+            "reason": obs_before.get("error_message") or "baseline scoring failed",
+            "score_before": None,
+            "score_after": None,
+            "reward": None,
+            "patch_applied": False,
+        }
+
     score_before = env.score_before
     obs, reward, done, info = env.step({"type": "submit_patch", "patch": patch})
-    score_after = obs["score"]
+    if info.get("infra_error") or obs.get("infra_error") or reward is None or obs.get("score") is None:
+        return {
+            "status": "error",
+            "reason": info.get("error") or obs.get("error_message") or "patched scoring failed",
+            "score_before": score_before,
+            "score_after": None,
+            "reward": None,
+            "patch_applied": info.get("method") is not None,
+        }
 
+    score_after = obs["score"]
     patch_applied = info.get("method") is not None and "error" not in info
 
     return {

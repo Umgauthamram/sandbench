@@ -174,3 +174,55 @@ def test_model_eval_provider_failure_returns_system_error_no_score(monkeypatch):
     assert res["score"] is None
     assert res["outcome"] == "system_error"
     assert fake_r.get("sandbench:secret:sec_fail") is None
+
+
+def test_run_model_eval_propagates_baseline_scoring_infra_error():
+    from rl_env.model_eval import run_model_eval
+
+    model_response = json.dumps({"review_text": "fix", "patch": ""})
+    infra_score = {
+        "score": None,
+        "passed": 0,
+        "total": 0,
+        "raw_output": "",
+        "infra_error": True,
+        "error_message": "Render sandbox error (RuntimeError)",
+    }
+
+    with patch("sandbox.model_client.call_user_model", return_value=(True, model_response)), \
+         patch("scoring.score.score_submission", return_value=infra_score) as mock_score:
+        res = run_model_eval("fizzbuzz", "def fizzbuzz(n): pass\n", "https://api.openai.com/v1", SYNTHETIC_SECRET)
+
+    # Should stop after baseline failure without wasting a second sandbox run.
+    assert mock_score.call_count == 1
+    assert res["status"] == "error"
+    assert res["score_before"] is None
+    assert res["score_after"] is None
+    assert res["reward"] is None
+    assert SYNTHETIC_SECRET not in json.dumps(res)
+
+
+def test_run_model_eval_propagates_patched_scoring_infra_error():
+    from rl_env.model_eval import run_model_eval
+
+    model_response = json.dumps({"review_text": "fix", "patch": ""})
+    baseline_score = {"score": 0.6, "passed": 3, "total": 5, "raw_output": "3 passed, 2 failed", "infra_error": False}
+    patched_infra_score = {
+        "score": None,
+        "passed": 0,
+        "total": 0,
+        "raw_output": "",
+        "infra_error": True,
+        "error_message": "Render sandbox error (TimeoutError)",
+    }
+
+    with patch("sandbox.model_client.call_user_model", return_value=(True, model_response)), \
+         patch("scoring.score.score_submission", side_effect=[baseline_score, patched_infra_score]), \
+         patch("analysis.patch_apply.apply_patch", return_value=("def fizzbuzz(n): return []\n", "patch-ng")):
+        res = run_model_eval("fizzbuzz", "def fizzbuzz(n): pass\n", "https://api.openai.com/v1", SYNTHETIC_SECRET)
+
+    assert res["status"] == "error"
+    assert res["score_before"] == 0.6
+    assert res["score_after"] is None
+    assert res["reward"] is None
+

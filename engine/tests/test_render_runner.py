@@ -141,7 +141,7 @@ def test_render_runner_enforces_isolation_records_id_and_terminates(monkeypatch)
 
 
 def test_render_runner_terminates_even_when_wait_fails():
-    api = _FakeSandboxesAPI(wait_error=RuntimeError("readiness boom"))
+    api = _FakeSandboxesAPI(wait_error=RuntimeError("readiness boom rnd_SECRET_TOKEN"))
     res = render_runner.run(
         "print('hi')\n",
         language="python",
@@ -150,7 +150,8 @@ def test_render_runner_terminates_even_when_wait_fails():
 
     assert res.infra_error is True
     assert res.sandbox_id == "sbx-test-123"
-    assert "readiness boom" in (res.error_message or "")
+    assert "RuntimeError" in (res.error_message or "")
+    assert "rnd_SECRET_TOKEN" not in (res.error_message or "")
     assert api.terminated == ["sbx-test-123"]
 
 
@@ -170,7 +171,7 @@ def test_render_runner_restores_snapshot_with_network_blocked(monkeypatch):
 
 
 def test_render_runner_handles_create_failure_without_terminate():
-    api = _FakeSandboxesAPI(create_error=RuntimeError("quota exceeded"))
+    api = _FakeSandboxesAPI(create_error=RuntimeError("quota exceeded rnd_SECRET_TOKEN"))
     res = render_runner.run(
         "print('hi')\n",
         language="python",
@@ -179,7 +180,8 @@ def test_render_runner_handles_create_failure_without_terminate():
 
     assert res.infra_error is True
     assert res.sandbox_id is None
-    assert "quota exceeded" in (res.error_message or "")
+    assert "RuntimeError" in (res.error_message or "")
+    assert "rnd_SECRET_TOKEN" not in (res.error_message or "")
     assert api.terminated == []
 
 

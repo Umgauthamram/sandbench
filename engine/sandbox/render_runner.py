@@ -272,8 +272,10 @@ def run(
 
     except Exception as exc:
         infra_error = True
-        error_message = f"Render sandbox error: {type(exc).__name__}: {exc}"
-        logger.exception("Render sandbox infrastructure failure (sandbox_id=%s): %s", sandbox_id, exc)
+        # Never expose raw provider exception payloads/secrets in user-facing errors.
+        exc_type = type(exc).__name__
+        error_message = f"Render sandbox error ({exc_type})"
+        logger.error("Render sandbox infrastructure failure (sandbox_id=%s, type=%s)", sandbox_id, exc_type)
     finally:
         if sandbox_id and sandboxes is not None:
             try:
