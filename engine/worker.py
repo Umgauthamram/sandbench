@@ -618,10 +618,11 @@ def handle(job: dict) -> None:
 
         else:
             # B) Execute code in the configured sandbox backend
-            if SANDBOX_BACKEND == "render":
+            if SANDBOX_BACKEND in ("render", "upstash_box"):
+                backend_label = "Upstash Box" if SANDBOX_BACKEND == "upstash_box" else "Render Sandbox"
                 if not task or task.language != language:
-                    reason = f"Task '{task_id}' is not available for Render Sandbox scoring"
-                    logger.warning("Render run %s rejected: %s", run_id, reason)
+                    reason = f"Task '{task_id}' is not available for {backend_label} scoring"
+                    logger.warning("%s run %s rejected: %s", backend_label, run_id, reason)
                     error_result = {
                         "run_id": run_id,
                         "status": "error",
@@ -649,11 +650,11 @@ def handle(job: dict) -> None:
                 def _record_sandbox_id(sb_id: str) -> None:
                     if run_data:
                         run_data["sandboxId"] = sb_id
-                        run_data["logs"].append(f"[render] created sandbox {sb_id}, waiting for readiness...")
+                        run_data["logs"].append(f"[{SANDBOX_BACKEND}] created sandbox {sb_id}, waiting for readiness...")
                         r.set(run_key, json.dumps(run_data))
 
                 if run_data:
-                    run_data["logs"].append("[render] executing hidden test suite once in Render Sandbox...")
+                    run_data["logs"].append(f"[{SANDBOX_BACKEND}] executing hidden test suite once in {backend_label}...")
                     r.set(run_key, json.dumps(run_data))
 
                 queue_wait_ms = _compute_queue_wait_ms(run_data)
@@ -661,7 +662,7 @@ def handle(job: dict) -> None:
                     code,
                     task,
                     project_files=user_files,
-                    backend="render",
+                    backend=SANDBOX_BACKEND,
                     on_sandbox_created=_record_sandbox_id,
                     run_id=run_id,
                 )
@@ -679,8 +680,9 @@ def handle(job: dict) -> None:
                     "total_ms": score_timings.get("total_ms", duration_ms),
                 }
                 logger.info(
-                    "run_id=%s backend=render queue_wait_ms=%s sandbox_setup_ms=%s exec_ms=%s total_ms=%s",
+                    "run_id=%s backend=%s queue_wait_ms=%s sandbox_setup_ms=%s exec_ms=%s total_ms=%s",
                     run_id,
+                    SANDBOX_BACKEND,
                     timings["queue_wait_ms"],
                     timings["sandbox_setup_ms"],
                     timings["exec_ms"],
@@ -1292,8 +1294,8 @@ def handle(job: dict) -> None:
 
 def main() -> None:
     """Worker main loop."""
-    if SANDBOX_BACKEND == "render":
-        logger.info("SANDBOX_BACKEND=render — skipping Docker initialization")
+    if SANDBOX_BACKEND in ("render", "upstash_box"):
+        logger.info("SANDBOX_BACKEND=%s — skipping Docker initialization", SANDBOX_BACKEND)
     elif SANDBOX_BACKEND == "docker":
         import docker
 
@@ -1318,7 +1320,7 @@ def main() -> None:
                 logger.warning("Failed to verify sandbox image %s: %s", img, e)
     else:
         raise ValueError(
-            f"Unsupported SANDBOX_BACKEND={SANDBOX_BACKEND!r}; expected 'docker' or 'render'"
+            f"Unsupported SANDBOX_BACKEND={SANDBOX_BACKEND!r}; expected 'docker', 'render', or 'upstash_box'"
         )
 
     # Publish real task registry to Redis on startup

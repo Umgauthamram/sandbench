@@ -71,6 +71,7 @@ TMPFS = {"/tmp": "rw,size=16m,mode=1777"}
 ISOLATION_GVISOR = "gvisor"
 ISOLATION_SHARED_KERNEL = "shared-kernel"
 ISOLATION_RENDER = "render-microvm"
+ISOLATION_UPSTASH_BOX = "upstash-box-container"
 
 # gVisor runtime names, in preferred order. runsc-kvm uses KVM as the platform
 # switch (faster syscalls) but is still the same Sentry boundary.

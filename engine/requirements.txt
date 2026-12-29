@@ -11,3 +11,4 @@ pyyaml
 patch-ng
 pytest-asyncio
 render==1.17.0
+upstash-box==0.4.1

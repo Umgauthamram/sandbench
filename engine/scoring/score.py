@@ -207,6 +207,18 @@ def score_submission(
                 on_sandbox_created=on_sandbox_created,
                 run_id=run_id,
             )
+        elif effective_backend == "upstash_box":
+            from sandbox import upstash_box_runner
+
+            run_res = upstash_box_runner.run(
+                code,
+                task.language,
+                extra_files=extra_files,
+                command=run_cmd,
+                timeout_seconds=timeout_override,
+                on_sandbox_created=on_sandbox_created,
+                run_id=run_id,
+            )
         else:
             run_res = runner.run(
                 code,
@@ -316,8 +328,8 @@ def score_submission(
         }
 
         # Collect runtime security flags ONLY for Docker runs; never fabricate
-        # Docker-specific monitoring evidence for Render Sandboxes.
-        if effective_backend == "render":
+        # Docker-specific monitoring evidence for remote sandbox backends.
+        if effective_backend in ("render", "upstash_box"):
             result["flags"] = []
         else:
             result["flags"] = monitor.collect(

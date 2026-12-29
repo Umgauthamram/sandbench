@@ -40,6 +40,13 @@ RENDER_SANDBOX_WAIT_SECONDS = float(
     os.environ.get("RENDER_SANDBOX_WAIT_SECONDS", "60")
 )
 
+# Upstash Box Configuration (used only when SANDBOX_BACKEND=upstash_box)
+UPSTASH_BOX_API_KEY = os.environ.get("UPSTASH_BOX_API_KEY", "").strip()
+UPSTASH_BOX_RUNTIME = os.environ.get("UPSTASH_BOX_RUNTIME", "python").strip()
+UPSTASH_BOX_SIZE = os.environ.get("UPSTASH_BOX_SIZE", "small").strip()
+UPSTASH_BOX_TTL_SECONDS = int(os.environ.get("UPSTASH_BOX_TTL_SECONDS", "120"))
+UPSTASH_BOX_SNAPSHOT_ID = os.environ.get("UPSTASH_BOX_SNAPSHOT_ID", "").strip()
+
 # Isolation runtime for the sandbox container.
 #   "auto"  - use gVisor (runsc) when the daemon has it, else fall back to runc
 #   "runsc" - require gVisor; also accepts any runtime name the daemon exposes
