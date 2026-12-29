@@ -75,6 +75,13 @@ export type RunOutcome =
   | "quarantined"
   | "system_error";
 
+export interface RunTimings {
+  queue_wait_ms?: number | null;
+  sandbox_setup_ms?: number | null;
+  exec_ms?: number | null;
+  total_ms?: number | null;
+}
+
 export interface Run {
   id: string;
   submissionId: string;
@@ -92,6 +99,8 @@ export interface Run {
   scoreBreakdown?: ScoreBreakdown;
   /** Optional normalized outcome label for clearer UI reporting. */
   outcome?: RunOutcome;
+  /** Optional operational phase timings in milliseconds. */
+  timings?: RunTimings;
   startedAt?: string;
   finishedAt?: string;
   flags: SecurityFlag[];

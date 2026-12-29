@@ -41,6 +41,24 @@ JOBS_KEY = "sandbench:jobs"
 r = redis.from_url(UPSTASH_REDIS_URL, decode_responses=True)
 
 
+def _compute_queue_wait_ms(run_data: dict | None, now_utc: datetime | None = None) -> int | None:
+    """Compute milliseconds elapsed between enqueue (`startedAt`) and worker claim."""
+    if not run_data:
+        return None
+    raw_started = run_data.get("startedAt")
+    if not raw_started or not isinstance(raw_started, str):
+        return None
+    try:
+        started_dt = datetime.fromisoformat(raw_started.replace("Z", "+00:00"))
+        if started_dt.tzinfo is None:
+            started_dt = started_dt.replace(tzinfo=timezone.utc)
+        current_dt = now_utc or datetime.now(timezone.utc)
+        delta_ms = int((current_dt - started_dt).total_seconds() * 1000)
+        return max(0, delta_ms)
+    except Exception:
+        return None
+
+
 def _handle_model_eval(job: dict, run_id: str, run_key: str, run_data, language: str) -> None:
     """Evaluate a configured model as the repair agent against one versioned task.
 
@@ -638,12 +656,14 @@ def handle(job: dict) -> None:
                     run_data["logs"].append("[render] executing hidden test suite once in Render Sandbox...")
                     r.set(run_key, json.dumps(run_data))
 
+                queue_wait_ms = _compute_queue_wait_ms(run_data)
                 score_res = scorer.score_submission(
                     code,
                     task,
                     project_files=user_files,
                     backend="render",
                     on_sandbox_created=_record_sandbox_id,
+                    run_id=run_id,
                 )
 
                 finished_at = datetime.now(timezone.utc).isoformat() + "Z"
@@ -651,6 +671,21 @@ def handle(job: dict) -> None:
                 duration_ms = int(score_res.get("duration_ms", 0) or 0)
                 exit_code = int(score_res.get("exit_code", -1))
                 raw_out = score_res.get("raw_output", "")
+                score_timings = dict(score_res.get("timings") or {})
+                timings = {
+                    "queue_wait_ms": queue_wait_ms,
+                    "sandbox_setup_ms": score_timings.get("sandbox_setup_ms"),
+                    "exec_ms": score_timings.get("exec_ms"),
+                    "total_ms": score_timings.get("total_ms", duration_ms),
+                }
+                logger.info(
+                    "run_id=%s backend=render queue_wait_ms=%s sandbox_setup_ms=%s exec_ms=%s total_ms=%s",
+                    run_id,
+                    timings["queue_wait_ms"],
+                    timings["sandbox_setup_ms"],
+                    timings["exec_ms"],
+                    timings["total_ms"],
+                )
 
                 if score_res.get("infra_error"):
                     err_msg = score_res.get("error_message") or "Render sandbox infrastructure error"
@@ -671,6 +706,7 @@ def handle(job: dict) -> None:
                         "stdout": "",
                         "stderr": err_msg,
                         "duration_ms": duration_ms,
+                        "timings": timings,
                         "exit_code": exit_code,
                         "finished_at": finished_at,
                     }
@@ -681,6 +717,7 @@ def handle(job: dict) -> None:
                         run_data["verdict"] = None
                         run_data["score"] = None
                         run_data["outcome"] = "system_error"
+                        run_data["timings"] = timings
                         run_data["finishedAt"] = finished_at
                         run_data["suggestions"] = result["suggestions"]
                         run_data["logs"].append(f"[render] system error: {err_msg}")
@@ -703,6 +740,7 @@ def handle(job: dict) -> None:
                         "stdout": "",
                         "stderr": timeout_msg,
                         "duration_ms": duration_ms,
+                        "timings": timings,
                         "exit_code": exit_code,
                         "finished_at": finished_at,
                     }
@@ -713,6 +751,7 @@ def handle(job: dict) -> None:
                         run_data["verdict"] = "broken"
                         run_data["score"] = 0.0
                         run_data["outcome"] = "timeout"
+                        run_data["timings"] = timings
                         run_data["finishedAt"] = finished_at
                         run_data["logs"].append(f"[render] {timeout_msg}")
                         if sb_id:
@@ -750,6 +789,7 @@ def handle(job: dict) -> None:
                     "stdout": raw_out,
                     "stderr": "",
                     "duration_ms": duration_ms,
+                    "timings": timings,
                     "exit_code": exit_code,
                     "finished_at": finished_at,
                 }
@@ -761,6 +801,7 @@ def handle(job: dict) -> None:
                     run_data["score"] = score
                     run_data["scoreBreakdown"] = score_breakdown
                     run_data["outcome"] = outcome
+                    run_data["timings"] = timings
                     run_data["finishedAt"] = finished_at
                     run_data["logs"].append(
                         f"[scoring] {passed}/{total} tests passed (score {score:.2f})"

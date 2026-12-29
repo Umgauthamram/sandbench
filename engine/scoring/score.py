@@ -64,6 +64,7 @@ def score_submission(
     project_files: Optional[Dict[str, str]] = None,
     backend: Optional[str] = None,
     on_sandbox_created=None,
+    run_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run the task's hidden test suite against the submission and score it.
 
@@ -204,6 +205,7 @@ def score_submission(
                 command=run_cmd,
                 timeout_seconds=timeout_override,
                 on_sandbox_created=on_sandbox_created,
+                run_id=run_id,
             )
         else:
             run_res = runner.run(
@@ -227,6 +229,12 @@ def score_submission(
         )
         truncated = visible_output[:4000]
 
+        timings = {
+            "sandbox_setup_ms": getattr(run_res, "sandbox_setup_ms", None),
+            "exec_ms": getattr(run_res, "exec_ms", None),
+            "total_ms": run_res.duration_ms,
+        }
+
         if getattr(run_res, "infra_error", False):
             return {
                 "score": None,
@@ -238,6 +246,7 @@ def score_submission(
                 "error_message": getattr(run_res, "error_message", None) or "Sandbox infrastructure error",
                 "exit_code": run_res.exit_code,
                 "duration_ms": run_res.duration_ms,
+                "timings": timings,
                 "sandbox_id": getattr(run_res, "sandbox_id", None),
                 "isolation": {
                     "runtime": run_res.runtime,
@@ -258,6 +267,7 @@ def score_submission(
                 "error_message": getattr(run_res, "error_message", None) or "Execution timed out",
                 "exit_code": run_res.exit_code,
                 "duration_ms": run_res.duration_ms,
+                "timings": timings,
                 "sandbox_id": getattr(run_res, "sandbox_id", None),
                 "isolation": {
                     "runtime": run_res.runtime,
@@ -294,6 +304,7 @@ def score_submission(
         result["timed_out"] = False
         result["exit_code"] = run_res.exit_code
         result["duration_ms"] = run_res.duration_ms
+        result["timings"] = timings
         result["sandbox_id"] = getattr(run_res, "sandbox_id", None)
 
         # Record which isolation boundary produced this score. A verdict is only

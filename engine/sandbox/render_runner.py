@@ -143,6 +143,7 @@ def run(
     timeout_seconds: Optional[int] = None,
     client: Any = None,
     on_sandbox_created: Optional[Callable[[str], None]] = None,
+    run_id: Optional[str] = None,
     **_: Any,
 ) -> RunResult:
     """Execute code inside a fresh, deny-all Render Sandbox microVM.
@@ -184,6 +185,8 @@ def run(
     run_cmd = command if command is not None else ["python", f"/workspace/{file_name}"]
 
     start_time = time.perf_counter()
+    sandbox_setup_ms: Optional[int] = None
+    exec_ms: Optional[int] = None
     sandbox_id: Optional[str] = None
     sandboxes = None
     stdout_parts: List[str] = []
@@ -194,6 +197,7 @@ def run(
     timed_out = False
     infra_error = False
     error_message: Optional[str] = None
+    run_tag = run_id or "unknown"
 
     try:
         render_client = client if client is not None else _create_default_client()
@@ -225,12 +229,12 @@ def run(
 
         # Record the sandbox ID BEFORE waiting for readiness so it can always
         # be audited or cleaned up if the worker stops or readiness times out.
-        logger.info("Created Render sandbox %s (waiting for running state)", sandbox_id)
+        logger.info("run_id=%s created Render sandbox %s (waiting for running state)", run_tag, sandbox_id)
         if on_sandbox_created is not None:
             try:
                 on_sandbox_created(sandbox_id)
             except Exception as cb_err:
-                logger.warning("on_sandbox_created callback failed for %s: %s", sandbox_id, cb_err)
+                logger.warning("run_id=%s on_sandbox_created callback failed for %s: %s", run_tag, sandbox_id, cb_err)
 
         sandboxes.wait_until_running(
             sandbox_id,
@@ -243,9 +247,12 @@ def run(
             for local_path, remote_path in mappings:
                 sandboxes.copy_to(sandbox_id, local_path, remote_path)
 
+        sandbox_setup_ms = int((time.perf_counter() - start_time) * 1000)
+
         # The command wrapper enforces the deadline independently of this stream.
         remote_cmd = _build_remote_command(run_cmd, exec_timeout)
         saw_exit = False
+        exec_started = time.perf_counter()
 
         for event in sandboxes.exec(sandbox_id, remote_cmd):
             event_type = type(event).__name__
@@ -265,6 +272,7 @@ def run(
             elif hasattr(event, "data"):
                 stdout_bytes = _append_capped(stdout_parts, stdout_bytes, str(event.data), output_cap)
 
+        exec_ms = int((time.perf_counter() - exec_started) * 1000)
         timed_out = saw_exit and exit_code == _TIMEOUT_EXIT_CODE
         if not saw_exit:
             infra_error = True
@@ -275,14 +283,14 @@ def run(
         # Never expose raw provider exception payloads/secrets in user-facing errors.
         exc_type = type(exc).__name__
         error_message = f"Render sandbox error ({exc_type})"
-        logger.error("Render sandbox infrastructure failure (sandbox_id=%s, type=%s)", sandbox_id, exc_type)
+        logger.error("run_id=%s Render sandbox infrastructure failure (sandbox_id=%s, type=%s)", run_tag, sandbox_id, exc_type)
     finally:
         if sandbox_id and sandboxes is not None:
             try:
                 sandboxes.terminate(sandbox_id)
-                logger.info("Terminated Render sandbox %s", sandbox_id)
+                logger.info("run_id=%s terminated Render sandbox %s", run_tag, sandbox_id)
             except Exception as term_err:
-                logger.warning("Failed to terminate Render sandbox %s: %s", sandbox_id, term_err)
+                logger.warning("run_id=%s failed to terminate Render sandbox %s: %s", run_tag, sandbox_id, term_err)
 
     duration_ms = int((time.perf_counter() - start_time) * 1000)
     stdout = "".join(stdout_parts)
@@ -305,4 +313,6 @@ def run(
         sandbox_id=sandbox_id,
         infra_error=infra_error,
         error_message=error_message,
+        sandbox_setup_ms=sandbox_setup_ms,
+        exec_ms=exec_ms,
     )

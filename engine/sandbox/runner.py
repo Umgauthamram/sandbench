@@ -228,6 +228,9 @@ class RunResult:
     sandbox_id: Optional[str] = None
     infra_error: bool = False
     error_message: Optional[str] = None
+    # Optional operational phase timings (milliseconds).
+    sandbox_setup_ms: Optional[int] = None
+    exec_ms: Optional[int] = None
 
 
 def _load_security_opt(audit: bool = False) -> List[str]:
