@@ -66,6 +66,7 @@ def _create_box(box_cls: Any, exec_timeout: int) -> Any:
     _validate_config()
     ttl = max(60, int(config.UPSTASH_BOX_TTL_SECONDS))
     network_policy = {"mode": "deny-all"}
+    timeout_ms = float(max(exec_timeout + 30, 60) * 1000)
     if config.UPSTASH_BOX_SNAPSHOT_ID:
         return box_cls.from_snapshot(
             config.UPSTASH_BOX_SNAPSHOT_ID,
@@ -74,7 +75,7 @@ def _create_box(box_cls: Any, exec_timeout: int) -> Any:
             ttl=ttl,
             env={},
             network_policy=network_policy,
-            timeout=float(max(exec_timeout + 30, 60)),
+            timeout=timeout_ms,
         )
     return box_cls.create(
         api_key=config.UPSTASH_BOX_API_KEY,
@@ -83,7 +84,7 @@ def _create_box(box_cls: Any, exec_timeout: int) -> Any:
         ttl=ttl,
         env={},
         network_policy=network_policy,
-        timeout=float(max(exec_timeout + 30, 60)),
+        timeout=timeout_ms,
     )
 
 

@@ -109,6 +109,7 @@ def test_upstash_box_runner_enforces_isolation_and_deletes(monkeypatch):
     assert kwargs["network_policy"] == {"mode": "deny-all"}
     assert kwargs["env"] == {}
     assert kwargs["ttl"] == 120
+    assert kwargs["timeout"] == 60000.0
     assert recorded_ids == ["box-test-123"]
     assert "/workspace/solution.py" in box.files.written
     assert "/workspace/tests/test_solution.py" in box.files.written
